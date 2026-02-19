@@ -155,6 +155,7 @@ class ZonedBlockDevice {
 
   std::atomic<long> active_io_zones_;
   std::atomic<long> open_io_zones_;
+  unsigned long alloc_failure_{0};
   /* Protects zone_resuorces_  condition variable, used
      for notifying changes in open_io_zones_ */
   std::mutex zone_resources_mtx_;
@@ -182,6 +183,10 @@ class ZonedBlockDevice {
                             std::shared_ptr<Logger> logger,
                             std::shared_ptr<ZenFSMetrics> metrics =
                                 std::make_shared<NoZenFSMetrics>());
+
+  bool is_vanilla() {
+    return GetLifeTimeDiff == GetLifeTimeDiff_vanilla;
+  }
   virtual ~ZonedBlockDevice();
 
   IOStatus Open(bool readonly, bool exclusive);
@@ -191,20 +196,34 @@ class ZonedBlockDevice {
   IOStatus AllocateIOZone(Env::WriteLifeTimeHint file_lifetime, IOType io_type,
                           Zone **out_zone);
 
-  static unsigned int GetLifeTimeDiff_SLSIA(
+    static unsigned int GetLifeTimeDiff_SMART_AGGR(
       Env::WriteLifeTimeHint zone_lifetime,
-      Env::WriteLifeTimeHint file_lifetime) {
+					    Env::WriteLifeTimeHint file_lifetime) {
     assert(file_lifetime <= Env::WLTH_EXTREME);
 
     if ((file_lifetime == Env::WLTH_NOT_SET) ||
-        (file_lifetime == Env::WLTH_NONE)) {
-      if ((zone_lifetime == Env::WLTH_NOT_SET) ||
-          (zone_lifetime == Env::WLTH_NONE)) {
+        (file_lifetime == Env::WLTH_NONE) ||
+        (file_lifetime == Env::WLTH_MEDIUM)) {
+      if (file_lifetime == zone_lifetime) {
         return 0;
       } else {
-        return LIFETIME_DIFF_COULD_BE_WORSE;
+        return LIFETIME_DIFF_NOT_GOOD;
       }
+
     }
+
+    if (zone_lifetime > file_lifetime) return zone_lifetime - file_lifetime;
+    if (zone_lifetime == file_lifetime) return LIFETIME_DIFF_COULD_BE_WORSE;
+
+    return LIFETIME_DIFF_NOT_GOOD;
+
+  }
+
+
+  static unsigned int GetLifeTimeDiff_SLSIA(
+      Env::WriteLifeTimeHint zone_lifetime,
+					    Env::WriteLifeTimeHint file_lifetime) {
+    assert(file_lifetime <= Env::WLTH_EXTREME);
 
     if (zone_lifetime > file_lifetime) return LIFETIME_DIFF_NOT_GOOD;
     if (zone_lifetime == file_lifetime) return 0;
@@ -219,12 +238,12 @@ class ZonedBlockDevice {
 
     if ((file_lifetime == Env::WLTH_NOT_SET) ||
         (file_lifetime == Env::WLTH_NONE)) {
-      if ((zone_lifetime == Env::WLTH_NOT_SET) ||
-          (zone_lifetime == Env::WLTH_NONE)) {
+      if (file_lifetime == zone_lifetime) {
         return 0;
       } else {
-        return LIFETIME_DIFF_COULD_BE_WORSE;
+        return LIFETIME_DIFF_NOT_GOOD;
       }
+
     }
 
     if (zone_lifetime > file_lifetime) return zone_lifetime - file_lifetime;

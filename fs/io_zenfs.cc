@@ -779,8 +779,8 @@ IOStatus ZoneFile::RemoveLinkName(const std::string& linkf) {
 
 IOStatus ZoneFile::SetWriteLifeTimeHint(Env::WriteLifeTimeHint lifetime) {
   lifetime_ = lifetime;
-  if (ends_with(GetFilename(), "sst")) {
-    lifetime_ = Env::WLTH_NONE;
+  if (ends_with(GetFilename(), "sst") && !zbd_->is_vanilla()) {
+    lifetime_ = Env::WLTH_NOT_SET;
   }
  return IOStatus::OK();
 }

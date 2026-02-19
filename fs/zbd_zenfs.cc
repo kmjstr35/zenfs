@@ -190,6 +190,9 @@ ZonedBlockDevice::ZonedBlockDevice(std::string path, ZbdBackendType backend,
   } else if (alloc_policy && !strcmp(alloc_policy, "SIA")) {
     GetLifeTimeDiff = GetLifeTimeDiff_SIA;
     Info(logger_, "ZENFS_ALLOC_POLICY: SIA");
+  } else if (alloc_policy && !strcmp(alloc_policy, "SMART_AGGR")) {
+    GetLifeTimeDiff = GetLifeTimeDiff_SMART_AGGR;
+    Info(logger_, "GetLifeTimeDiff_SMART_AGGR");
   } else {
     GetLifeTimeDiff = GetLifeTimeDiff_vanilla;
     Info(logger_, "ZENFS_ALLOC_POLICY: vanilla");
@@ -433,17 +436,21 @@ IOStatus ZonedBlockDevice::AllocateMetaZone(Zone **out_meta_zone) {
   return IOStatus::NoSpace("Out of metadata zones");
 }
 
-IOStatus ZonedBlockDevice::ResetUnusedIOZones() {
+  IOStatus ZonedBlockDevice::ResetUnusedIOZones() {
   for (const auto z : io_zones) {
     if (z->Acquire()) {
       if (!z->IsEmpty() && !z->IsUsed()) {
         bool full = z->IsFull();
+        const uint64_t total_used = z->max_capacity_ - z->capacity_;
+        const uint64_t reclaimed = total_used - z->used_capacity_;
         IOStatus reset_status = z->Reset();
         IOStatus release_status = z->CheckRelease();
         if (!reset_status.ok()) return reset_status;
         if (!release_status.ok()) return release_status;
         if (!full) PutActiveIOZoneToken();
-        Info(logger_, "%s resetting zone which start up with 0x%" PRIx64, __FUNCTION__ ,z->start_);
+
+        Debug(logger_, "[zone reset] reclaimed : %" PRIu64, reclaimed);
+
 
       } else {
         IOStatus release_status = z->CheckRelease();
