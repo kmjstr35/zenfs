@@ -389,7 +389,7 @@ void ZenFS::LogFiles() {
   std::scoped_lock guard(files_mtx_);
 
   // (zone number, (lifetimehint, len, filename))
-  std::map<std::uint64_t, std::vector<std::tuple<unsigned, size_t, std::string>>> zone_lifetime_info;
+  std::map<std::uint64_t, std::vector<std::tuple<int32_t, size_t, std::string>>> zone_lifetime_info;
 
   Info(logger_, "  Files:\n");
   for (auto it = files_.begin(); it != files_.end(); it++) {
@@ -402,7 +402,7 @@ void ZenFS::LogFiles() {
     }();
 
     Info(logger_, "    %-45s sz: %lu lh: %d sparse: %u", it->first.c_str(),
-         zFile->GetFileSize(), zFile->GetWriteLifeTimeHint(),
+         zFile->GetFileSize(), static_cast<int>(zFile->GetFileInfo().lifetime),
          zFile->IsSparse());
     for (unsigned int i = 0; i < extents.size(); i++) {
       ZoneExtent* extent = extents[i];
@@ -414,7 +414,7 @@ void ZenFS::LogFiles() {
       total_size += extent->length_;
       const uint64_t zone_start = extent->zone_->start_;
       zone_lifetime_info[zone_start]
-          .emplace_back(std::make_tuple(zFile->GetWriteLifeTimeHint(), extent->length_,
+	.emplace_back(std::make_tuple(static_cast<int32_t>(zFile->GetFileInfo().lifetime), extent->length_,
                         it->first));
     }
   }
@@ -434,7 +434,7 @@ void ZenFS::LogFiles() {
     std::ostringstream ss;
 
     ss << "{ \"id\": " << zoneid
-       << ", \"lifetime\": " << current_zone->lifetime_
+       << ", \"lifetime\": " << current_zone->file_info_.lifetime
     << ", \"invalid\" :" << invalid;
 
     if (it != std::prev(zone_lifetime_info.cend())) ss << "}, ";
@@ -1662,7 +1662,7 @@ std::map<std::string, Env::WriteLifeTimeHint> ZenFS::GetWriteLifeTimeHints() {
   for (auto it = files_.begin(); it != files_.end(); it++) {
     std::shared_ptr<ZoneFile> zoneFile = it->second;
     std::string filename = it->first;
-    hint_map.insert(std::make_pair(filename, zoneFile->GetWriteLifeTimeHint()));
+    hint_map.insert(std::make_pair(filename, zoneFile->GetFileInfo().lifetime));
   }
 
   return hint_map;
@@ -1899,7 +1899,7 @@ IOStatus ZenFS::MigrateFileExtents(
     Zone* target_zone = nullptr;
 
     // Allocate a new migration zone.
-    s = zbd_->TakeMigrateZone(&target_zone, zfile->GetWriteLifeTimeHint(),
+    s = zbd_->TakeMigrateZone(&target_zone, zfile->GetFileInfo(),
                               ext->length_);
     if (!s.ok()) {
       continue;

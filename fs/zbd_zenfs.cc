@@ -56,168 +56,168 @@ Zone::Zone(ZonedBlockDevice *zbd, ZonedBlockDeviceBackend *zbd_be,
       busy_(false),
       start_(zbd_be->ZoneStart(zones, idx)),
       max_capacity_(zbd_be->ZoneMaxCapacity(zones, idx)),
-      wp_(zbd_be->ZoneWp(zones, idx)) {
-  lifetime_ = Env::WLTH_NOT_SET;
-  used_capacity_ = 0;
-  capacity_ = 0;
-  if (zbd_be->ZoneIsWritable(zones, idx))
-    capacity_ = max_capacity_ - (wp_ - start_);
-}
-
-bool Zone::IsUsed() { return (used_capacity_ > 0); }
-uint64_t Zone::GetCapacityLeft() { return capacity_; }
-bool Zone::IsFull() { return (capacity_ == 0); }
-bool Zone::IsEmpty() { return (wp_ == start_); }
-uint64_t Zone::GetZoneNr() { return start_ / zbd_->GetZoneSize(); }
-
-void Zone::EncodeJson(std::ostream &json_stream) {
-  json_stream << "{";
-  json_stream << "\"start\":" << start_ << ",";
-  json_stream << "\"capacity\":" << capacity_ << ",";
-  json_stream << "\"max_capacity\":" << max_capacity_ << ",";
-  json_stream << "\"wp\":" << wp_ << ",";
-  json_stream << "\"lifetime\":" << lifetime_ << ",";
-  json_stream << "\"used_capacity\":" << used_capacity_;
-  json_stream << "}";
-}
-
-IOStatus Zone::Reset() {
-  bool offline;
-  uint64_t max_capacity;
-
-  assert(!IsUsed());
-  assert(IsBusy());
-
-  IOStatus ios = zbd_be_->Reset(start_, &offline, &max_capacity);
-  if (ios != IOStatus::OK()) return ios;
-
-  if (offline)
+      wp_(zbd_be->ZoneWp(zones, idx)),
+      file_info_(FileInfo::i_am_very_stupid()) {
+    used_capacity_ = 0;
     capacity_ = 0;
-  else
-    max_capacity_ = capacity_ = max_capacity;
-
-  wp_ = start_;
-  lifetime_ = Env::WLTH_NOT_SET;
-
-  return IOStatus::OK();
-}
-
-IOStatus Zone::Finish() {
-  assert(IsBusy());
-
-  IOStatus ios = zbd_be_->Finish(start_);
-  if (ios != IOStatus::OK()) return ios;
-
-  capacity_ = 0;
-  wp_ = start_ + zbd_->GetZoneSize();
-
-  return IOStatus::OK();
-}
-
-IOStatus Zone::Close() {
-  assert(IsBusy());
-
-  if (!(IsEmpty() || IsFull())) {
-    IOStatus ios = zbd_be_->Close(start_);
-    if (ios != IOStatus::OK()) return ios;
+    if (zbd_be->ZoneIsWritable(zones, idx))
+      capacity_ = max_capacity_ - (wp_ - start_);
   }
 
-  return IOStatus::OK();
-}
+  bool Zone::IsUsed() { return (used_capacity_ > 0); }
+  uint64_t Zone::GetCapacityLeft() { return capacity_; }
+  bool Zone::IsFull() { return (capacity_ == 0); }
+  bool Zone::IsEmpty() { return (wp_ == start_); }
+  uint64_t Zone::GetZoneNr() { return start_ / zbd_->GetZoneSize(); }
 
-IOStatus Zone::Append(char *data, uint32_t size) {
-  ZenFSMetricsLatencyGuard guard(zbd_->GetMetrics(), ZENFS_ZONE_WRITE_LATENCY,
-                                 Env::Default());
-  zbd_->GetMetrics()->ReportThroughput(ZENFS_ZONE_WRITE_THROUGHPUT, size);
-  char *ptr = data;
-  uint32_t left = size;
-  int ret;
+  void Zone::EncodeJson(std::ostream &json_stream) {
+    json_stream << "{";
+    json_stream << "\"start\":" << start_ << ",";
+    json_stream << "\"capacity\":" << capacity_ << ",";
+    json_stream << "\"max_capacity\":" << max_capacity_ << ",";
+    json_stream << "\"wp\":" << wp_ << ",";
+    json_stream << "\"lifetime\":" << file_info_.lifetime << ",";
+    json_stream << "\"used_capacity\":" << used_capacity_;
+    json_stream << "}";
+  }
 
-  if (capacity_ < size)
-    return IOStatus::NoSpace("Not enough capacity for append");
+  IOStatus Zone::Reset() {
+    bool offline;
+    uint64_t max_capacity;
 
-  assert((size % zbd_->GetBlockSize()) == 0);
+    assert(!IsUsed());
+    assert(IsBusy());
 
-  while (left) {
-    ret = zbd_be_->Write(ptr, left, wp_);
-    if (ret < 0) {
-      return IOStatus::IOError(strerror(errno));
+    IOStatus ios = zbd_be_->Reset(start_, &offline, &max_capacity);
+    if (ios != IOStatus::OK()) return ios;
+
+    if (offline)
+      capacity_ = 0;
+    else
+      max_capacity_ = capacity_ = max_capacity;
+
+    wp_ = start_;
+    file_info_ = FileInfo::i_am_very_stupid();
+
+    return IOStatus::OK();
+  }
+
+  IOStatus Zone::Finish() {
+    assert(IsBusy());
+
+    IOStatus ios = zbd_be_->Finish(start_);
+    if (ios != IOStatus::OK()) return ios;
+
+    capacity_ = 0;
+    wp_ = start_ + zbd_->GetZoneSize();
+
+    return IOStatus::OK();
+  }
+
+  IOStatus Zone::Close() {
+    assert(IsBusy());
+
+    if (!(IsEmpty() || IsFull())) {
+      IOStatus ios = zbd_be_->Close(start_);
+      if (ios != IOStatus::OK()) return ios;
     }
 
-    ptr += ret;
-    wp_ += ret;
-    capacity_ -= ret;
-    left -= ret;
-    zbd_->AddBytesWritten(ret);
+    return IOStatus::OK();
   }
 
-  return IOStatus::OK();
-}
+  IOStatus Zone::Append(char *data, uint32_t size) {
+    ZenFSMetricsLatencyGuard guard(zbd_->GetMetrics(), ZENFS_ZONE_WRITE_LATENCY,
+				   Env::Default());
+    zbd_->GetMetrics()->ReportThroughput(ZENFS_ZONE_WRITE_THROUGHPUT, size);
+    char *ptr = data;
+    uint32_t left = size;
+    int ret;
 
-inline IOStatus Zone::CheckRelease() {
-  if (!Release()) {
-    assert(false);
-    return IOStatus::Corruption("Failed to unset busy flag of zone " +
-                                std::to_string(GetZoneNr()));
+    if (capacity_ < size)
+      return IOStatus::NoSpace("Not enough capacity for append");
+
+    assert((size % zbd_->GetBlockSize()) == 0);
+
+    while (left) {
+      ret = zbd_be_->Write(ptr, left, wp_);
+      if (ret < 0) {
+	return IOStatus::IOError(strerror(errno));
+      }
+
+      ptr += ret;
+      wp_ += ret;
+      capacity_ -= ret;
+      left -= ret;
+      zbd_->AddBytesWritten(ret);
+    }
+
+    return IOStatus::OK();
   }
 
-  return IOStatus::OK();
-}
+  inline IOStatus Zone::CheckRelease() {
+    if (!Release()) {
+      assert(false);
+      return IOStatus::Corruption("Failed to unset busy flag of zone " +
+				  std::to_string(GetZoneNr()));
+    }
 
-Zone *ZonedBlockDevice::GetIOZone(uint64_t offset) {
-  for (const auto z : io_zones)
-    if (z->start_ <= offset && offset < (z->start_ + zbd_be_->GetZoneSize()))
-      return z;
-  return nullptr;
-}
+    return IOStatus::OK();
+  }
 
-ZonedBlockDevice::ZonedBlockDevice(std::string path, ZbdBackendType backend,
-                                   std::shared_ptr<Logger> logger,
-                                   std::shared_ptr<ZenFSMetrics> metrics)
+  Zone *ZonedBlockDevice::GetIOZone(uint64_t offset) {
+    for (const auto z : io_zones)
+      if (z->start_ <= offset && offset < (z->start_ + zbd_be_->GetZoneSize()))
+	return z;
+    return nullptr;
+  }
+
+  ZonedBlockDevice::ZonedBlockDevice(std::string path, ZbdBackendType backend,
+				     std::shared_ptr<Logger> logger,
+				     std::shared_ptr<ZenFSMetrics> metrics)
     : logger_(logger), metrics_(metrics) {
-  if (backend == ZbdBackendType::kBlockDev) {
-    zbd_be_ = std::unique_ptr<ZbdlibBackend>(new ZbdlibBackend(path));
-    Info(logger_, "New Zoned Block Device: %s", zbd_be_->GetFilename().c_str());
-  } else if (backend == ZbdBackendType::kZoneFS) {
-    zbd_be_ = std::unique_ptr<ZoneFsBackend>(new ZoneFsBackend(path));
-    Info(logger_, "New zonefs backing: %s", zbd_be_->GetFilename().c_str());
+    if (backend == ZbdBackendType::kBlockDev) {
+      zbd_be_ = std::unique_ptr<ZbdlibBackend>(new ZbdlibBackend(path));
+      Info(logger_, "New Zoned Block Device: %s", zbd_be_->GetFilename().c_str());
+    } else if (backend == ZbdBackendType::kZoneFS) {
+      zbd_be_ = std::unique_ptr<ZoneFsBackend>(new ZoneFsBackend(path));
+      Info(logger_, "New zonefs backing: %s", zbd_be_->GetFilename().c_str());
+    }
+
+    const char *alloc_policy = getenv("ZENFS_ALLOC_POLICY");
+    if (alloc_policy && !strcmp(alloc_policy, "SLSIA")) {
+      GetLifeTimeDiff = GetLifeTimeDiff_SLSIA;
+      Info(logger_, "ZENFS_ALLOC_POLICY: SLSIA");
+    } else if (alloc_policy && !strcmp(alloc_policy, "SIA")) {
+      GetLifeTimeDiff = GetLifeTimeDiff_SIA;
+      Info(logger_, "ZENFS_ALLOC_POLICY: SIA");
+    } else if (alloc_policy && !strcmp(alloc_policy, "BAZA")) {
+      GetLifeTimeDiff = GetLifeTimeDiff_BAZA;
+      Info(logger_, "ZENFS_ALLOC_POLICY: BAZA");
+    } else {
+      GetLifeTimeDiff = GetLifeTimeDiff_vanilla;
+      Info(logger_, "ZENFS_ALLOC_POLICY: vanilla");
+    }
   }
 
-  const char *alloc_policy = getenv("ZENFS_ALLOC_POLICY");
-  if (alloc_policy && !strcmp(alloc_policy, "SLSIA")) {
-    GetLifeTimeDiff = GetLifeTimeDiff_SLSIA;
-    Info(logger_, "ZENFS_ALLOC_POLICY: SLSIA");
-  } else if (alloc_policy && !strcmp(alloc_policy, "SIA")) {
-    GetLifeTimeDiff = GetLifeTimeDiff_SIA;
-    Info(logger_, "ZENFS_ALLOC_POLICY: SIA");
-  } else if (alloc_policy && !strcmp(alloc_policy, "SMART_AGGR")) {
-    GetLifeTimeDiff = GetLifeTimeDiff_SMART_AGGR;
-    Info(logger_, "GetLifeTimeDiff_SMART_AGGR");
-  } else {
-    GetLifeTimeDiff = GetLifeTimeDiff_vanilla;
-    Info(logger_, "ZENFS_ALLOC_POLICY: vanilla");
-  }
-}
+  IOStatus ZonedBlockDevice::Open(bool readonly, bool exclusive) {
+    std::unique_ptr<ZoneList> zone_rep;
+    unsigned int max_nr_active_zones;
+    unsigned int max_nr_open_zones;
+    Status s;
+    uint64_t i = 0;
+    uint64_t m = 0;
+    // Reserve one zone for metadata and another one for extent migration
+    int reserved_zones = 2;
 
-IOStatus ZonedBlockDevice::Open(bool readonly, bool exclusive) {
-  std::unique_ptr<ZoneList> zone_rep;
-  unsigned int max_nr_active_zones;
-  unsigned int max_nr_open_zones;
-  Status s;
-  uint64_t i = 0;
-  uint64_t m = 0;
-  // Reserve one zone for metadata and another one for extent migration
-  int reserved_zones = 2;
+    if (!readonly && !exclusive)
+      return IOStatus::InvalidArgument("Write opens must be exclusive");
 
-  if (!readonly && !exclusive)
-    return IOStatus::InvalidArgument("Write opens must be exclusive");
+    IOStatus ios = zbd_be_->Open(readonly, exclusive, &max_nr_active_zones,
+				 &max_nr_open_zones);
+    if (ios != IOStatus::OK()) return ios;
 
-  IOStatus ios = zbd_be_->Open(readonly, exclusive, &max_nr_active_zones,
-                               &max_nr_open_zones);
-  if (ios != IOStatus::OK()) return ios;
-
-  if (zbd_be_->GetNrZones() < ZENFS_MIN_ZONES) {
-    return IOStatus::NotSupported("To few zones on zoned backend (" +
+    if (zbd_be_->GetNrZones() < ZENFS_MIN_ZONES) {
+return IOStatus::NotSupported("To few zones on zoned backend (" +
                                   std::to_string(ZENFS_MIN_ZONES) +
                                   " required)");
   }
@@ -592,9 +592,9 @@ IOStatus ZonedBlockDevice::FinishCheapestIOZone() {
   return s;
 }
 
-IOStatus ZonedBlockDevice::GetBestOpenZoneMatch(
-    Env::WriteLifeTimeHint file_lifetime, unsigned int *best_diff_out,
-    Zone **zone_out, uint32_t min_capacity) {
+IOStatus ZonedBlockDevice::GetBestOpenZoneMatch(FileInfo file_info,
+    unsigned int *best_diff_out, Zone **zone_out, uint32_t min_capacity) {
+  
   unsigned int best_diff = LIFETIME_DIFF_NOT_GOOD;
   Zone *allocated_zone = nullptr;
   IOStatus s;
@@ -603,7 +603,7 @@ IOStatus ZonedBlockDevice::GetBestOpenZoneMatch(
     if (z->Acquire()) {
       if ((z->used_capacity_ > 0) && !z->IsFull() &&
           z->capacity_ >= min_capacity) {
-        unsigned int diff = GetLifeTimeDiff(z->lifetime_, file_lifetime);
+        unsigned int diff = GetLifeTimeDiff(z->file_info_, file_info);
         if (diff <= best_diff) {
           if (allocated_zone != nullptr) {
             s = allocated_zone->CheckRelease();
@@ -697,9 +697,8 @@ IOStatus ZonedBlockDevice::ReleaseMigrateZone(Zone *zone) {
   return s;
 }
 
-IOStatus ZonedBlockDevice::TakeMigrateZone(Zone **out_zone,
-                                           Env::WriteLifeTimeHint file_lifetime,
-                                           uint32_t min_capacity) {
+  IOStatus ZonedBlockDevice::TakeMigrateZone(Zone **out_zone, FileInfo file_info,
+                           uint32_t min_capacity) {
   std::unique_lock<std::mutex> lock(migrate_zone_mtx_);
   migrate_resource_.wait(lock, [this] { return !migrating_; });
 
@@ -707,7 +706,7 @@ IOStatus ZonedBlockDevice::TakeMigrateZone(Zone **out_zone,
 
   unsigned int best_diff = LIFETIME_DIFF_NOT_GOOD;
   auto s =
-      GetBestOpenZoneMatch(file_lifetime, &best_diff, out_zone, min_capacity);
+    GetBestOpenZoneMatch(file_info, &best_diff, out_zone, min_capacity);
   if (s.ok() && (*out_zone) != nullptr) {
     Info(logger_, "TakeMigrateZone: %lu", (*out_zone)->start_);
   } else {
@@ -717,7 +716,7 @@ IOStatus ZonedBlockDevice::TakeMigrateZone(Zone **out_zone,
   return s;
 }
 
-IOStatus ZonedBlockDevice::AllocateIOZone(Env::WriteLifeTimeHint file_lifetime,
+  IOStatus ZonedBlockDevice::AllocateIOZone(FileInfo file_info,
                                           IOType io_type, Zone **out_zone) {
   Zone *allocated_zone = nullptr;
   unsigned int best_diff = LIFETIME_DIFF_NOT_GOOD;
@@ -727,7 +726,7 @@ IOStatus ZonedBlockDevice::AllocateIOZone(Env::WriteLifeTimeHint file_lifetime,
   auto tag = ZENFS_WAL_IO_ALLOC_LATENCY;
   if (io_type != IOType::kWAL) {
     // L0 flushes have lifetime MEDIUM
-    if (file_lifetime == Env::WLTH_MEDIUM) {
+    if (file_info.lifetime == Env::WLTH_MEDIUM) {
       tag = ZENFS_L0_IO_ALLOC_LATENCY;
     } else {
       tag = ZENFS_NON_WAL_IO_ALLOC_LATENCY;
@@ -754,7 +753,7 @@ IOStatus ZonedBlockDevice::AllocateIOZone(Env::WriteLifeTimeHint file_lifetime,
   WaitForOpenIOZoneToken(io_type == IOType::kWAL);
 
   /* Try to fill an already open zone(with the best life time diff) */
-  s = GetBestOpenZoneMatch(file_lifetime, &best_diff, &allocated_zone);
+  s = GetBestOpenZoneMatch(file_info, &best_diff, &allocated_zone);
   if (!s.ok()) {
     PutOpenIOZoneToken();
     return s;
@@ -805,7 +804,7 @@ IOStatus ZonedBlockDevice::AllocateIOZone(Env::WriteLifeTimeHint file_lifetime,
 
       if (allocated_zone != nullptr) {
         assert(allocated_zone->IsBusy());
-        allocated_zone->lifetime_ = file_lifetime;
+        allocated_zone->file_info_ = file_info;
         new_zone = true;
       } else {
         PutActiveIOZoneToken();
@@ -815,12 +814,12 @@ IOStatus ZonedBlockDevice::AllocateIOZone(Env::WriteLifeTimeHint file_lifetime,
 
   if (allocated_zone) {
     assert(allocated_zone->IsBusy());
-    Debug(logger_,
-          "Allocating zone(new=%d) start: 0x%lx wp: 0x%lx lt: %d file lt: %d\n",
-          new_zone, allocated_zone->start_, allocated_zone->wp_,
-          allocated_zone->lifetime_, file_lifetime);
+    // Debug(logger_,
+    //       "Allocating zone(new=%d) start: 0x%lx wp: 0x%lx lt: %d file lt: %d\n",
+    //       new_zone, allocated_zone->start_, allocated_zone->wp_,
+    //       static_cast<int32_t>(allocated_zone->lifetime_), static_cast<int32_t>(file_lifetime));
   } else {
-    Debug(logger_, "Allocation failed. file lt: %d\n", file_lifetime);
+    // Debug(logger_, "Allocation failed. file lt: %d\n", static_cast<int32_t>(file_lifetime));
     zenfs_ptr->SetAllocError(true);
     PutOpenIOZoneToken();
   }

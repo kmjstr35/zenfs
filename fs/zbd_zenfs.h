@@ -30,8 +30,37 @@
 #include "rocksdb/env.h"
 #include "rocksdb/file_system.h"
 #include "rocksdb/io_status.h"
+#include "file/filename.h"
+#include <cassert>
 
 namespace ROCKSDB_NAMESPACE {
+  struct FileInfo {
+  public:
+    FileType type;
+    uint64_t number = 0;
+    Env::WriteLifeTimeHint lifetime = Env::WLTH_NOT_SET;
+
+    bool stale = true;
+    static FileInfo init(const std::string& filename,
+                         Env::WriteLifeTimeHint lifetime) {
+      uint64_t number = 0;
+      FileType type;
+      assert(ParseFileName(filename, &number, &type));
+      return FileInfo{type, number, lifetime};
+    }
+
+    static FileInfo i_am_very_stupid() {
+      return FileInfo();
+    }
+
+  private:
+    FileInfo() = default;
+    FileInfo(FileType type_, uint64_t number_, Env::WriteLifeTimeHint lifetime_)
+      : type{type_}, number{number_}, lifetime{lifetime_}, stale{false} {
+   };
+  };
+
+
 
 class ZonedBlockDevice;
 class ZonedBlockDeviceBackend;
@@ -65,7 +94,7 @@ class Zone {
   uint64_t capacity_; /* remaining capacity */
   uint64_t max_capacity_;
   uint64_t wp_;
-  Env::WriteLifeTimeHint lifetime_;
+  FileInfo file_info_;
   std::atomic<uint64_t> used_capacity_;
 
   IOStatus Reset();
@@ -175,7 +204,7 @@ class ZonedBlockDevice {
   void EncodeJsonZone(std::ostream &json_stream,
                       const std::vector<Zone *> zones);
 
-  unsigned int (*GetLifeTimeDiff) (Env::WriteLifeTimeHint, Env::WriteLifeTimeHint) = nullptr;
+  unsigned int (*GetLifeTimeDiff) (FileInfo, FileInfo) = nullptr;
   
  public:
   ZenFS *zenfs_ptr;
@@ -184,79 +213,64 @@ class ZonedBlockDevice {
                             std::shared_ptr<ZenFSMetrics> metrics =
                                 std::make_shared<NoZenFSMetrics>());
 
-  bool is_vanilla() {
-    return GetLifeTimeDiff == GetLifeTimeDiff_vanilla;
-  }
   virtual ~ZonedBlockDevice();
 
   IOStatus Open(bool readonly, bool exclusive);
 
   Zone *GetIOZone(uint64_t offset);
 
-  IOStatus AllocateIOZone(Env::WriteLifeTimeHint file_lifetime, IOType io_type,
+  IOStatus AllocateIOZone(FileInfo file_info, IOType io_type,
                           Zone **out_zone);
 
-    static unsigned int GetLifeTimeDiff_SMART_AGGR(
-      Env::WriteLifeTimeHint zone_lifetime,
-					    Env::WriteLifeTimeHint file_lifetime) {
-    assert(file_lifetime <= Env::WLTH_EXTREME);
-
-    if ((file_lifetime == Env::WLTH_NOT_SET) ||
-        (file_lifetime == Env::WLTH_NONE) ||
-        (file_lifetime == Env::WLTH_MEDIUM)) {
-      if (file_lifetime == zone_lifetime) {
-        return 0;
-      } else {
-        return LIFETIME_DIFF_NOT_GOOD;
+  static unsigned int GetLifeTimeDiff_BAZA(FileInfo zone_info, FileInfo file_info) {
+    assert(file_info.lifetime <= Env::WLTH_EXTREME);
+    // blob 파일끼리 할당, 생성 순서 고려
+    if (file_info.type == kBlobFile) {
+      if (zone_info.type == kBlobFile) {
+	assert(file_info.number > zone_info.number);
+	return file_info.number - zone_info.number;
       }
+      
+      return LIFETIME_DIFF_NOT_GOOD;
+    }
+    // 나머지: 기존 할당 정책
+    return GetLifeTimeDiff_vanilla(zone_info, file_info);
+  }
 
+  static unsigned int GetLifeTimeDiff_SLSIA(FileInfo zone_info, FileInfo file_info) {
+    assert(file_info <= Env::WLTH_EXTREME); 
+    if (file_info.type == kBlobFile) { // blob 파일
+      if (zone_info.type == kBlobFile) {
+        if (file_info.lifetime == zone_info.lifetime) {
+	  return 0;  // 가능한 lifetime이 같은 경우에만 할당
+        }
+      }
+      return LIFETIME_DIFF_NOT_GOOD;
     }
 
-    if (zone_lifetime > file_lifetime) return zone_lifetime - file_lifetime;
-    if (zone_lifetime == file_lifetime) return LIFETIME_DIFF_COULD_BE_WORSE;
-
-    return LIFETIME_DIFF_NOT_GOOD;
-
+    return GetLifeTimeDiff_SIA(zone_info, file_info);
   }
 
-
-  static unsigned int GetLifeTimeDiff_SLSIA(
-      Env::WriteLifeTimeHint zone_lifetime,
-					    Env::WriteLifeTimeHint file_lifetime) {
-    assert(file_lifetime <= Env::WLTH_EXTREME);
-
-    if (zone_lifetime > file_lifetime) return LIFETIME_DIFF_NOT_GOOD;
-    if (zone_lifetime == file_lifetime) return 0;
-
-    return LIFETIME_DIFF_NOT_GOOD;
-  }
-
-  static unsigned int GetLifeTimeDiff_SIA(
-      Env::WriteLifeTimeHint zone_lifetime,
-      Env::WriteLifeTimeHint file_lifetime) {
-    assert(file_lifetime <= Env::WLTH_EXTREME);
-
-    if ((file_lifetime == Env::WLTH_NOT_SET) ||
-        (file_lifetime == Env::WLTH_NONE)) {
-      if (file_lifetime == zone_lifetime) {
-        return 0;
-      } else {
-        return LIFETIME_DIFF_NOT_GOOD;
+  static unsigned int GetLifeTimeDiff_SIA(FileInfo zone_info,
+                                          FileInfo file_info) {
+    assert(file_info <= Env::WLTH_EXTREME); 
+    if (file_info.type == kTableFile) { // SST 파일은 SST파일끼리 할당
+      if (zone_info.type == kTableFile) {
+	return 0;
       }
-
+      return LIFETIME_DIFF_NOT_GOOD;
     }
 
-    if (zone_lifetime > file_lifetime) return zone_lifetime - file_lifetime;
-    if (zone_lifetime == file_lifetime) return LIFETIME_DIFF_COULD_BE_WORSE;
-
-    return LIFETIME_DIFF_NOT_GOOD;
+    return GetLifeTimeDiff_vanilla(zone_info, file_info);
   }
 
-  static unsigned int GetLifeTimeDiff_vanilla(
-      Env::WriteLifeTimeHint zone_lifetime,
-      Env::WriteLifeTimeHint file_lifetime) {
-    assert(file_lifetime <= Env::WLTH_EXTREME);
+  // 원본
+  static unsigned int GetLifeTimeDiff_vanilla(FileInfo zone_info,
+      FileInfo file_info) {
 
+    const auto file_lifetime = file_info.lifetime;
+    const auto zone_lifetime = zone_info.lifetime;
+    
     if ((file_lifetime == Env::WLTH_NOT_SET) ||
         (file_lifetime == Env::WLTH_NONE)) {
       if (file_lifetime == zone_lifetime) {
@@ -326,7 +340,7 @@ class ZonedBlockDevice {
 
   IOStatus ReleaseMigrateZone(Zone *zone);
 
-  IOStatus TakeMigrateZone(Zone **out_zone, Env::WriteLifeTimeHint lifetime,
+  IOStatus TakeMigrateZone(Zone **out_zone, FileInfo file_info,
                            uint32_t min_capacity);
 
   void AddBytesWritten(uint64_t written) { bytes_written_ += written; };
@@ -342,7 +356,7 @@ class ZonedBlockDevice {
   void WaitForOpenIOZoneToken(bool prioritized);
   IOStatus ApplyFinishThreshold();
   IOStatus FinishCheapestIOZone();
-  IOStatus GetBestOpenZoneMatch(Env::WriteLifeTimeHint file_lifetime,
+  IOStatus GetBestOpenZoneMatch(FileInfo file_info,
                                 unsigned int *best_diff_out, Zone **zone_out,
                                 uint32_t min_capacity = 0);
   IOStatus AllocateEmptyZone(Zone **zone_out);

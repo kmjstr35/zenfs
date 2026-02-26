@@ -26,6 +26,7 @@
 #include <rocksdb/plugin/zenfs/fs/version.h>
 #endif
 
+
 using GFLAGS_NAMESPACE::ParseCommandLineFlags;
 using GFLAGS_NAMESPACE::RegisterFlagValidator;
 using GFLAGS_NAMESPACE::SetUsageMessage;
@@ -333,7 +334,7 @@ void ReadWriteLifeTimeHints() {
   uint32_t lth;
 
   while (wlth_file >> filename >> lth) {
-    wlth_map.insert(std::make_pair(filename, (Env::WriteLifeTimeHint)lth));
+    wlth_map.insert(std::make_pair(filename, static_cast<Env::WriteLifeTimeHint>(lth)));
   }
 
   wlth_file.close();

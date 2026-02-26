@@ -74,7 +74,7 @@ void ZoneFile::EncodeTo(std::string* output, uint32_t extent_start) {
   PutFixed64(output, file_size_);
 
   PutFixed32(output, kWriteLifeTimeHint);
-  PutFixed32(output, (uint32_t)lifetime_);
+  PutFixed32(output, (uint32_t)(file_info_.lifetime));
 
   for (uint32_t i = extent_start; i < extents_.size(); i++) {
     std::string extent_str;
@@ -109,7 +109,7 @@ void ZoneFile::EncodeJson(std::ostream& json_stream) {
   json_stream << "{";
   json_stream << "\"id\":" << file_id_ << ",";
   json_stream << "\"size\":" << file_size_ << ",";
-  json_stream << "\"hint\":" << lifetime_ << ",";
+  json_stream << "\"hint\":" << static_cast<int32_t>(file_info_.lifetime) << ",";
   json_stream << "\"filename\":[";
 
   bool first_element = true;
@@ -144,6 +144,8 @@ Status ZoneFile::DecodeFrom(Slice* input) {
   if (tag != kFileID || !GetFixed64(input, &file_id_))
     return Status::Corruption("ZoneFile", "File ID missing");
 
+  // temporal variable for storing lifetime
+  Env::WriteLifeTimeHint file_lifetime = Env::WLTH_NOT_SET;
   while (true) {
     Slice slice;
     ZoneExtent* extent;
@@ -160,7 +162,7 @@ Status ZoneFile::DecodeFrom(Slice* input) {
         uint32_t lt;
         if (!GetFixed32(input, &lt))
           return Status::Corruption("ZoneFile", "Missing life time hint");
-        lifetime_ = (Env::WriteLifeTimeHint)lt;
+        file_lifetime = (Env::WriteLifeTimeHint)lt;
         break;
       case kExtent:
         extent = new ZoneExtent(0, 0, nullptr);
@@ -205,6 +207,7 @@ Status ZoneFile::DecodeFrom(Slice* input) {
     }
   }
 
+  file_info_ = FileInfo::init(GetFilename(), file_lifetime);
   MetadataSynced();
   return Status::OK();
 }
@@ -214,7 +217,7 @@ Status ZoneFile::MergeUpdate(std::shared_ptr<ZoneFile> update, bool replace) {
     return Status::Corruption("ZoneFile update", "ID missmatch");
 
   SetFileSize(update->GetFileSize());
-  SetWriteLifeTimeHint(update->GetWriteLifeTimeHint());
+  SetFileInfo(update->GetFileInfo());
   SetFileModificationTime(update->GetFileModificationTime());
 
   if (replace) {
@@ -244,7 +247,7 @@ ZoneFile::ZoneFile(ZonedBlockDevice* zbd, uint64_t file_id,
       active_zone_(NULL),
       extent_start_(NO_EXTENT),
       extent_filepos_(0),
-      lifetime_(Env::WLTH_NOT_SET),
+      file_info_(FileInfo::i_am_very_stupid()),
       io_type_(IOType::kUnknown),
       file_size_(0),
       file_id_(file_id),
@@ -480,8 +483,8 @@ void ZoneFile::PushExtent() {
 
 IOStatus ZoneFile::AllocateNewZone() {
   Zone* zone;
-  
-  IOStatus s = zbd_->AllocateIOZone(GetWriteLifeTimeHint(), io_type_, &zone);
+
+  IOStatus s = zbd_->AllocateIOZone(GetFileInfo(), io_type_, &zone);
 
   if (!s.ok()) return s;
   if (!zone) {
@@ -777,12 +780,9 @@ IOStatus ZoneFile::RemoveLinkName(const std::string& linkf) {
   return IOStatus::OK();
 }
 
-IOStatus ZoneFile::SetWriteLifeTimeHint(Env::WriteLifeTimeHint lifetime) {
-  lifetime_ = lifetime;
-  if (ends_with(GetFilename(), "sst") && !zbd_->is_vanilla()) {
-    lifetime_ = Env::WLTH_NOT_SET;
-  }
- return IOStatus::OK();
+IOStatus ZoneFile::SetFileInfo(FileInfo info) {
+  file_info_ = info;
+  return IOStatus::OK();
 }
 
 void ZoneFile::ReleaseActiveZone() {
@@ -1050,7 +1050,8 @@ IOStatus ZonedWritableFile::PositionedAppend(const Slice& data, uint64_t offset,
 }
 
 void ZonedWritableFile::SetWriteLifeTimeHint(Env::WriteLifeTimeHint hint) {
-  zoneFile_->SetWriteLifeTimeHint(hint);
+  const std::string& filename = zoneFile_->GetFilename();
+  zoneFile_->SetFileInfo(FileInfo::init(filename, hint));
 }
 
 IOStatus ZonedSequentialFile::Read(size_t n, const IOOptions& /*options*/,
